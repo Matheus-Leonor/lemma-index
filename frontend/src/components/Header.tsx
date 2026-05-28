@@ -14,7 +14,7 @@ export default function Header({ theme, onToggleTheme, sidebarCollapsed, onToggl
         </button>
         <span className="header-logo">
           <span className="mi mi-lg">bolt</span>
-          <span className="header-title">Fábrica de Ideias</span>
+          <span className="header-title">Lemme Index</span>
         </span>
       </div>
       <div className="app-header-right">

@@ -17,9 +17,15 @@ export interface Card {
   processed: boolean
 }
 
+export interface Overview {
+  text: string
+  generated_at: string
+}
+
 interface DB {
   cards: Card[]
   settings: Record<string, string>
+  overview?: Overview
 }
 
 function load(): DB {
@@ -75,6 +81,16 @@ export function getSetting(key: string): string | undefined {
 export function setSetting(key: string, value: string): void {
   const db = load()
   db.settings[key] = value
+  save(db)
+}
+
+export function getOverview(): Overview | undefined {
+  return load().overview
+}
+
+export function saveOverview(overview: Overview): void {
+  const db = load()
+  db.overview = overview
   save(db)
 }
 

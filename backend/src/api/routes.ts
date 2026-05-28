@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express'
-import { getCards, getCard, updateCard, getPendingCards } from '../db/database'
-import { getProvider, setProvider, listProviders, processCard } from '../processor/cli'
+import { getCards, getCard, updateCard, getPendingCards, getOverview, saveOverview } from '../db/database'
+import { getProvider, setProvider, listProviders, processCard, generateOverview } from '../processor/cli'
 import { collectHN } from '../collectors/hn'
 import { collectGithubTrending } from '../collectors/github-trending'
 import { collectAkita } from '../collectors/akita'
@@ -18,13 +18,24 @@ router.get('/cards', (req: Request, res: Response) => {
 
 router.post('/collect', async (req: Request, res: Response) => {
   try {
-    const [hn, github, akita] = await Promise.all([
+    const results = await Promise.allSettled([
       collectHN(),
       collectGithubTrending(),
       collectAkita(),
     ])
-    const total = hn + github + akita
-    res.json({ inserted: { hackernews: hn, github, akita }, total })
+    const labels = ['hackernews', 'github', 'akita'] as const
+    const inserted = {} as Record<(typeof labels)[number], number>
+    labels.forEach((label, i) => {
+      const r = results[i]
+      if (r.status === 'fulfilled') {
+        inserted[label] = r.value
+      } else {
+        inserted[label] = 0
+        console.error(`[collect] ${label} falhou:`, r.reason?.message ?? r.reason)
+      }
+    })
+    const total = inserted.hackernews + inserted.github + inserted.akita
+    res.json({ inserted, total })
 
     // Processa pendentes em background sem bloquear a resposta
     if (total > 0 || getPendingCards().length > 0) {
@@ -36,6 +47,10 @@ router.post('/collect', async (req: Request, res: Response) => {
             updateCard(card.id, { ...result, processed: true })
           } catch { /* segue */ }
         }
+        // Gera overview após todo o batch processar
+        const allCards = getCards()
+        const text = await generateOverview(allCards).catch(() => '')
+        if (text) saveOverview({ text, generated_at: new Date().toISOString() })
       })
     }
   } catch (err: any) {
@@ -78,6 +93,21 @@ router.post('/process-all', async (req: Request, res: Response) => {
   res.end()
 })
 
+
+router.get('/overview', (_req: Request, res: Response) => {
+  const overview = getOverview()
+  if (!overview) return res.json(null)
+  res.json(overview)
+})
+
+router.post('/overview/generate', async (_req: Request, res: Response) => {
+  const cards = getCards()
+  const text = await generateOverview(cards).catch((e: any) => { throw e })
+  if (!text) return res.status(500).json({ error: 'Overview vazio' })
+  const overview = { text, generated_at: new Date().toISOString() }
+  saveOverview(overview)
+  res.json(overview)
+})
 
 router.get('/settings/provider', (req: Request, res: Response) => {
   res.json({ provider: getProvider(), available: listProviders() })

@@ -91,6 +91,30 @@ button {
   display: flex;
 }
 
+.layout {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.feed-column {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px clamp(16px, 4vw, 48px) 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.feed-progress,
+.feed-list,
+.feed-empty {
+  width: min(100%, 640px);
+}
+
 /* ── Header ── */
 .app-header {
   height: var(--header-height);

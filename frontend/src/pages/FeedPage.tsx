@@ -1,7 +1,9 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
+﻿import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import Sidebar from '../components/Sidebar'
 import FeedCard from '../components/FeedCard'
 import PinnedPanel from '../components/PinnedPanel'
+import OverviewCard from '../components/OverviewCard'
+import { CATEGORIES, cardToCategories } from '../categories'
 import type { Card } from '../types'
 
 const API = 'http://localhost:3001/api'
@@ -35,7 +37,7 @@ function interleaveSources(cards: Card[]): Card[] {
 export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
   const [cards, setCards] = useState<Card[]>([])
   const [filter, setFilter] = useState('all')
-  const [tagFilter, setTagFilter] = useState<string | null>(null)
+  const [categoryFilter, setCategoryFilter] = useState<string | null>(null)
   const [collecting, setCollecting] = useState(false)
   const [progress, setProgress] = useState('')
   const [provider, setProvider] = useState('claude')
@@ -46,6 +48,14 @@ export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
   const [pinned, setPinned] = useState<Card[]>(() => {
     try { return JSON.parse(localStorage.getItem(PINNED_KEY) ?? '[]') } catch { return [] }
   })
+  const [overview, setOverview] = useState<{ text: string; generated_at: string } | null>(null)
+  const [generatingOverview, setGeneratingOverview] = useState(false)
+
+  const fetchOverview = useCallback(async () => {
+    const res = await fetch(`${API}/overview`)
+    const data = await res.json()
+    setOverview(data)
+  }, [])
 
   const fetchCards = useCallback(async () => {
     const params = filter !== 'all' ? `?source=${filter}` : ''
@@ -56,6 +66,7 @@ export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
   }, [filter])
 
   useEffect(() => { fetchCards() }, [fetchCards])
+  useEffect(() => { fetchOverview() }, [fetchOverview])
 
   useEffect(() => {
     fetch(`${API}/settings/provider`)
@@ -63,7 +74,6 @@ export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
       .then(d => { setProvider(d.provider); setProviders(d.available) })
   }, [])
 
-  // Auto-collect ao carregar, como um feed (cooldown de 10 min)
   useEffect(() => {
     const COOLDOWN = 10 * 60 * 1000
     const last = Number(localStorage.getItem('last_collect') ?? 0)
@@ -73,74 +83,78 @@ export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
         .then(r => r.json())
         .then(data => {
           const total = Object.values(data.inserted as Record<string, number>).reduce((a, b) => a + b, 0)
-          if (total > 0) {
-            fetchCards()
-            setProgress(`${total} novos — processando com IA...`)
-            startPolling()
-          }
+          if (total > 0) { fetchCards(); setProgress(`${total} novos — processando...`); startPolling() }
         })
         .catch(() => {})
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Polling enquanto há cards pendentes de processamento
   function startPolling() {
     if (pollingRef.current) return
     pollingRef.current = setInterval(async () => {
       const data = await fetchCards()
       const pending = data.filter(c => !c.processed).length
       if (pending === 0) {
-        clearInterval(pollingRef.current!)
-        pollingRef.current = null
-        setProgress('')
+        clearInterval(pollingRef.current!); pollingRef.current = null; setProgress('')
+        fetchOverview()
       } else {
-        setProgress(`Processando ${data.filter(c => c.processed).length}/${data.length} cards...`)
+        setProgress(`Processando ${data.filter(c => c.processed).length}/${data.length}...`)
       }
     }, 4000)
   }
 
   useEffect(() => () => { if (pollingRef.current) clearInterval(pollingRef.current) }, [])
 
-  // lazy load
   useEffect(() => {
     const el = sentinelRef.current
     if (!el) return
-    const observer = new IntersectionObserver(entries => {
-      if (entries[0].isIntersecting) setVisibleCount(v => v + PAGE_SIZE)
-    }, { threshold: 0.1 })
+    const observer = new IntersectionObserver(
+      entries => { if (entries[0].isIntersecting) setVisibleCount(v => v + PAGE_SIZE) },
+      { threshold: 0.1 }
+    )
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
   async function handleCollect() {
-    setCollecting(true)
-    setProgress('')
+    setCollecting(true); setProgress('')
     try {
       const res = await fetch(`${API}/collect`, { method: 'POST' })
       const data = await res.json()
       const total = Object.values(data.inserted as Record<string, number>).reduce((a, b) => a + b, 0)
       await fetchCards()
-      if (total > 0) {
-        setProgress(`${total} novos cards coletados — processando com IA...`)
-        startPolling()
-      } else {
-        setProgress('Tudo atualizado')
-        setTimeout(() => setProgress(''), 3000)
-      }
-    } catch (e: any) {
-      setProgress(`Erro: ${e.message}`)
-    } finally {
-      setCollecting(false)
-    }
+      if (total > 0) { setProgress(`${total} novos — processando...`); startPolling() }
+      else { setProgress('Tudo atualizado'); setTimeout(() => setProgress(''), 3000) }
+    } catch (e: any) { setProgress(`Erro: ${e.message}`) }
+    finally { setCollecting(false) }
   }
 
   async function handleChangeProvider(p: string) {
     await fetch(`${API}/settings/provider`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider: p }),
     })
     setProvider(p)
+  }
+
+  async function handleGenerateOverview() {
+    setGeneratingOverview(true)
+    try {
+      const res = await fetch(`${API}/overview/generate`, { method: 'POST' })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        setProgress(`Erro ao gerar panorama: ${err.error ?? res.status}`)
+        setTimeout(() => setProgress(''), 5000)
+        return
+      }
+      const data = await res.json()
+      setOverview(data)
+    } catch (e: any) {
+      setProgress(`Erro ao gerar panorama: ${e.message}`)
+      setTimeout(() => setProgress(''), 5000)
+    } finally {
+      setGeneratingOverview(false)
+    }
   }
 
   function togglePin(card: Card) {
@@ -153,57 +167,59 @@ export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
     })
   }
 
-  const allTags = useMemo(() => {
-    const freq: Record<string, number> = {}
-    cards.forEach(c => c.tags?.forEach(t => { freq[t] = (freq[t] ?? 0) + 1 }))
-    return Object.entries(freq).sort((a, b) => b[1] - a[1]).map(([tag]) => tag)
+  const activeCategories = useMemo(() => {
+    const present = new Set<string>()
+    cards.filter(c => c.processed).forEach(c => cardToCategories(c.tags).forEach(cat => present.add(cat)))
+    return CATEGORIES.filter(c => present.has(c.id))
   }, [cards])
 
   const orderedCards = useMemo(() => {
-    let list = tagFilter ? cards.filter(c => c.tags?.includes(tagFilter)) : cards
+    let list = categoryFilter
+      ? cards.filter(c => cardToCategories(c.tags).includes(categoryFilter))
+      : cards
     list = [...list].sort((a, b) => (a.processed === b.processed ? 0 : a.processed ? -1 : 1))
-    if (filter === 'all' && !tagFilter) list = interleaveSources(list)
+    if (filter === 'all' && !categoryFilter) list = interleaveSources(list)
     return list
-  }, [cards, filter, tagFilter])
+  }, [cards, filter, categoryFilter])
 
   const pending = cards.filter(c => !c.processed).length
   const pinnedIds = new Set(pinned.map(c => c.id))
-  const shownCards = orderedCards.slice(0, visibleCount)
 
   return (
     <div className="layout">
       <Sidebar
-        cards={cards}
-        filter={filter}
-        onFilter={(f) => { setFilter(f); setTagFilter(null) }}
-        onOpenCard={onOpenCard}
-        onCollect={handleCollect}
-        collecting={collecting}
-        pending={pending}
-        provider={provider}
-        providers={providers}
-        onChangeProvider={handleChangeProvider}
-        collapsed={sidebarCollapsed}
+        cards={cards} filter={filter}
+        onFilter={(f) => { setFilter(f); setCategoryFilter(null) }}
+        onOpenCard={onOpenCard} onCollect={handleCollect} collecting={collecting}
+        pending={pending} provider={provider} providers={providers}
+        onChangeProvider={handleChangeProvider} collapsed={sidebarCollapsed}
       />
 
       <main className="feed-column">
         {progress && <div className="feed-progress">{progress}</div>}
 
-        {allTags.length > 0 && (
+        {overview
+          ? <OverviewCard text={overview.text} generatedAt={overview.generated_at} onRegenerate={handleGenerateOverview} regenerating={generatingOverview} />
+          : cards.filter(c => c.processed).length > 0 && (
+            <button className="overview-generate-btn" onClick={handleGenerateOverview} disabled={generatingOverview}>
+              <span className="mi mi-sm">auto_awesome</span>
+              {generatingOverview ? 'Gerando panorama...' : 'Gerar panorama do dia'}
+            </button>
+          )
+        }
+
+        {activeCategories.length > 0 && (
           <div className="tag-bar">
-            <button
-              className={`tag-bar-item ${tagFilter === null ? 'active' : ''}`}
-              onClick={() => setTagFilter(null)}
-            >
+            <button className={`tag-bar-item ${categoryFilter === null ? 'active' : ''}`} onClick={() => setCategoryFilter(null)}>
               Todos
             </button>
-            {allTags.map(tag => (
+            {activeCategories.map(cat => (
               <button
-                key={tag}
-                className={`tag-bar-item ${tagFilter === tag ? 'active' : ''}`}
-                onClick={() => setTagFilter(prev => prev === tag ? null : tag)}
+                key={cat.id}
+                className={`tag-bar-item ${categoryFilter === cat.id ? 'active' : ''}`}
+                onClick={() => setCategoryFilter(prev => prev === cat.id ? null : cat.id)}
               >
-                #{tag}
+                {cat.label}
               </button>
             ))}
           </div>
@@ -216,29 +232,15 @@ export default function FeedPage({ onOpenCard, sidebarCollapsed }: Props) {
           </div>
         ) : (
           <div className="feed-list">
-            {shownCards.map(card => (
-              <FeedCard
-                key={card.id}
-                card={card}
-                onOpen={onOpenCard}
-                onPin={togglePin}
-                pinned={pinnedIds.has(card.id)}
-              />
+            {orderedCards.slice(0, visibleCount).map(card => (
+              <FeedCard key={card.id} card={card} onOpen={onOpenCard} onPin={togglePin} pinned={pinnedIds.has(card.id)} />
             ))}
-            {visibleCount < orderedCards.length && (
-              <div ref={sentinelRef} className="feed-sentinel" />
-            )}
+            {visibleCount < orderedCards.length && <div ref={sentinelRef} className="feed-sentinel" />}
           </div>
         )}
       </main>
 
-      {pinned.length > 0 && (
-        <PinnedPanel
-          pinned={pinned}
-          onOpen={onOpenCard}
-          onUnpin={togglePin}
-        />
-      )}
+      <PinnedPanel pinned={pinned} onOpen={onOpenCard} onUnpin={togglePin} />
     </div>
   )
 }

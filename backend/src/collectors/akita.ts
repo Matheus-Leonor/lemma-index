@@ -3,7 +3,7 @@ import { parseStringPromise } from 'xml2js'
 import { insertCard } from '../db/database'
 
 export async function collectAkita(limit = 10): Promise<number> {
-  const { data: xml } = await axios.get('https://www.akitaonrails.com/feed', {
+  const { data: xml } = await axios.get('https://www.akitaonrails.com/index.xml', {
     headers: { 'User-Agent': 'Mozilla/5.0' },
   })
 
